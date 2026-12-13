@@ -1,5 +1,6 @@
 import { Database } from "@/types/supabase";
 import { createRouteHandlerClient } from "@supabase/auth-helpers-nextjs";
+import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import axios from "axios";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
@@ -13,6 +14,8 @@ const packsIsEnabled = process.env.NEXT_PUBLIC_TUNE_TYPE === "packs";
 
 const appWebhookSecret = process.env.APP_WEBHOOK_SECRET;
 const stripeIsConfigured = process.env.NEXT_PUBLIC_STRIPE_IS_ENABLED === "true";
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
 if (!appWebhookSecret) {
   throw new Error("MISSING APP_WEBHOOK_SECRET!");
@@ -63,9 +66,30 @@ export async function POST(request: Request) {
   }
   let _credits = null;
 
+  // Users can only read their credits row (RLS); all credit writes go through
+  // the service-role client so the balance cannot be changed from the browser.
+  let supabaseAdmin: SupabaseClient<Database> | null = null;
+
   console.log({ stripeIsConfigured });
   if (stripeIsConfigured) {
-    const { error: creditError, data: credits } = await supabase
+    if (!supabaseUrl || !supabaseServiceRoleKey) {
+      console.error("Missing NEXT_PUBLIC_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY");
+      return NextResponse.json(
+        {
+          message: "Something went wrong!",
+        },
+        { status: 500 }
+      );
+    }
+    supabaseAdmin = createClient<Database>(supabaseUrl, supabaseServiceRoleKey, {
+      auth: {
+        autoRefreshToken: false,
+        persistSession: false,
+        detectSessionInUrl: false,
+      },
+    });
+
+    const { error: creditError, data: credits } = await supabaseAdmin
       .from("credits")
       .select("credits")
       .eq("user_id", user.id);
@@ -82,7 +106,7 @@ export async function POST(request: Request) {
 
     if (credits.length === 0) {
       // create credits for user.
-      const { error: errorCreatingCredits } = await supabase
+      const { error: errorCreatingCredits } = await supabaseAdmin
         .from("credits")
         .insert({
           user_id: user.id,
@@ -256,9 +280,9 @@ export async function POST(request: Request) {
       );
     }
 
-    if (stripeIsConfigured && _credits && _credits.length > 0) {
+    if (stripeIsConfigured && supabaseAdmin && _credits && _credits.length > 0) {
       const subtractedCredits = _credits[0].credits - 1;
-      const { error: updateCreditError, data } = await supabase
+      const { error: updateCreditError, data } = await supabaseAdmin
         .from("credits")
         .update({ credits: subtractedCredits })
         .eq("user_id", user.id)

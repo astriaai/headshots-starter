@@ -22,6 +22,16 @@ PACK_QUERY_TYPE=both
 ![Headshot AI Packs](assets/headshots-packs.png)
 Here is how it looks
 
+## Security fix: credits table (action required for existing deployments)
+
+Earlier versions of the Supabase schema let signed-in users insert and update their own row in the `credits` table directly through the Supabase API, which meant a user could give themselves free credits. Credits are now writable only by the server (the Stripe webhook and `/astria/train-model`, using `SUPABASE_SERVICE_ROLE_KEY`); users can still read their own balance.
+
+If you deployed before this fix:
+
+1. Pull the latest code (the train route now uses the service-role client for credit writes, so make sure `SUPABASE_SERVICE_ROLE_KEY` is set).
+2. Apply [`supabase/migrations/20261213000000_lock_down_credits.sql`](supabase/migrations/20261213000000_lock_down_credits.sql), either with `supabase db push` or by pasting it into the Supabase SQL editor.
+3. Review your `credits` table for unexpected balances.
+
 ## Important Environment Variable Change
 
 **Note:** The environment variable `VERCEL_URL` has been renamed to `DEPLOYMENT_URL` for consistency across the codebase. If you're updating from a previous version, please update your environment variables accordingly. This change makes the application more platform-agnostic and clearer for deployments on any hosting provider, not just Vercel.
