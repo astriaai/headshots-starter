@@ -135,7 +135,19 @@ export interface Database {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      add_credits: {
+        Args: {
+          p_user_id: string
+          p_amount: number
+        }
+        Returns: number
+      }
+      consume_credit: {
+        Args: {
+          p_user_id: string
+        }
+        Returns: number | null
+      }
     }
     Enums: {
       [_ in never]: never

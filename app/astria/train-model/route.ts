@@ -64,11 +64,26 @@ export async function POST(request: Request) {
       { status: 500 }
     );
   }
-  let _credits = null;
+  const userId = user.id;
 
   // Users can only read their credits row (RLS); all credit writes go through
   // the service-role client so the balance cannot be changed from the browser.
   let supabaseAdmin: SupabaseClient<Database> | null = null;
+  // True while this request holds a credit that should be given back if the
+  // training job is never accepted by Astria.
+  let creditCharged = false;
+
+  const refundCredit = async () => {
+    if (!supabaseAdmin || !creditCharged) return;
+    creditCharged = false;
+    const { error } = await supabaseAdmin.rpc("add_credits", {
+      p_user_id: userId,
+      p_amount: 1,
+    });
+    if (error) {
+      console.error({ refundCreditError: error });
+    }
+  };
 
   console.log({ stripeIsConfigured });
   if (stripeIsConfigured) {
@@ -89,10 +104,11 @@ export async function POST(request: Request) {
       },
     });
 
-    const { error: creditError, data: credits } = await supabaseAdmin
-      .from("credits")
-      .select("credits")
-      .eq("user_id", user.id);
+    // Take the credit up front in one atomic step, so concurrent requests
+    // cannot spend the same credit twice. It is refunded below if training
+    // does not start.
+    const { error: creditError, data: chargedCreditId } =
+      await supabaseAdmin.rpc("consume_credit", { p_user_id: userId });
 
     if (creditError) {
       console.error({ creditError });
@@ -104,23 +120,41 @@ export async function POST(request: Request) {
       );
     }
 
-    if (credits.length === 0) {
-      // create credits for user.
-      const { error: errorCreatingCredits } = await supabaseAdmin
+    if (chargedCreditId === null) {
+      // Make sure the user has a credits row, so their balance shows in the UI.
+      const { error: existingError, data: existing } = await supabaseAdmin
         .from("credits")
-        .insert({
-          user_id: user.id,
-          credits: 0,
-        });
+        .select("id")
+        .eq("user_id", userId)
+        .limit(1);
 
-      if (errorCreatingCredits) {
-        console.error({ errorCreatingCredits });
+      if (existingError) {
+        console.error({ existingError });
         return NextResponse.json(
           {
             message: "Something went wrong!",
           },
           { status: 500 }
         );
+      }
+
+      if (existing.length === 0) {
+        const { error: errorCreatingCredits } = await supabaseAdmin
+          .from("credits")
+          .insert({
+            user_id: userId,
+            credits: 0,
+          });
+
+        if (errorCreatingCredits) {
+          console.error({ errorCreatingCredits });
+          return NextResponse.json(
+            {
+              message: "Something went wrong!",
+            },
+            { status: 500 }
+          );
+        }
       }
 
       return NextResponse.json(
@@ -130,17 +164,9 @@ export async function POST(request: Request) {
         },
         { status: 500 }
       );
-    } else if (credits[0]?.credits < 1) {
-      return NextResponse.json(
-        {
-          message:
-            "Not enough credits, please purchase some credits and try again.",
-        },
-        { status: 500 }
-      );
-    } else {
-      _credits = credits;
     }
+
+    creditCharged = true;
   }
 
   // create a model row in supabase
@@ -156,6 +182,7 @@ export async function POST(request: Request) {
 
   if (modelError) {
     console.error("modelError: ", modelError);
+    await refundCredit();
     return NextResponse.json(
       {
         message: "Something went wrong!",
@@ -240,6 +267,7 @@ export async function POST(request: Request) {
 
     if (status !== 201) {
       console.error({ status });
+      await refundCredit();
       // Rollback: Delete the created model if something goes wrong
       if (modelId) {
         await supabase.from("models").delete().eq("id", modelId);
@@ -261,7 +289,17 @@ export async function POST(request: Request) {
           { status }
         );
       }
+      return NextResponse.json(
+        {
+          message: "Something went wrong!",
+        },
+        { status: 500 }
+      );
     }
+
+    // Astria accepted the training job, so the credit is spent from here on,
+    // even if a later step fails.
+    creditCharged = false;
 
     const { error: samplesError } = await supabase.from("samples").insert(
       images.map((sample: string) => ({
@@ -279,30 +317,9 @@ export async function POST(request: Request) {
         { status: 500 }
       );
     }
-
-    if (stripeIsConfigured && supabaseAdmin && _credits && _credits.length > 0) {
-      const subtractedCredits = _credits[0].credits - 1;
-      const { error: updateCreditError, data } = await supabaseAdmin
-        .from("credits")
-        .update({ credits: subtractedCredits })
-        .eq("user_id", user.id)
-        .select("*");
-
-      console.log({ data });
-      console.log({ subtractedCredits });
-
-      if (updateCreditError) {
-        console.error({ updateCreditError });
-        return NextResponse.json(
-          {
-            message: "Something went wrong!",
-          },
-          { status: 500 }
-        );
-      }
-    }
   } catch (e) {
     console.error(e);
+    await refundCredit();
     // Rollback: Delete the created model if something goes wrong
     if (modelId) {
       await supabase.from("models").delete().eq("id", modelId);

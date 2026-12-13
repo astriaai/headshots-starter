@@ -29,7 +29,9 @@ Earlier versions of the Supabase schema let signed-in users insert and update th
 If you deployed before this fix:
 
 1. Pull the latest code (the train route now uses the service-role client for credit writes, so make sure `SUPABASE_SERVICE_ROLE_KEY` is set).
-2. Apply [`supabase/migrations/20261213000000_lock_down_credits.sql`](supabase/migrations/20261213000000_lock_down_credits.sql), either with `supabase db push` or by pasting it into the Supabase SQL editor.
+2. Apply both new migrations, in order, either with `supabase db push` or by pasting them into the Supabase SQL editor. Deploy the new code only after they are applied, since it calls the functions the second one creates:
+   - [`supabase/migrations/20261213000000_lock_down_credits.sql`](supabase/migrations/20261213000000_lock_down_credits.sql) blocks users from writing to `credits`.
+   - [`supabase/migrations/20261213000001_atomic_credit_functions.sql`](supabase/migrations/20261213000001_atomic_credit_functions.sql) adds atomic `consume_credit` / `add_credits` functions, so simultaneous training requests cannot spend the same credit twice.
 3. Review your `credits` table for unexpected balances.
 
 ## Important Environment Variable Change
